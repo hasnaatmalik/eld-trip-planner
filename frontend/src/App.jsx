@@ -25,36 +25,101 @@ function EmptyState() {
   );
 }
 
-function TripSummary({ route }) {
+const STEP_STYLES = {
+  drive:   { color: "var(--status-driving)",  label: "DRIVE"   },
+  pickup:  { color: "var(--status-on)",       label: "PICKUP"  },
+  dropoff: { color: "var(--status-on)",       label: "DROPOFF" },
+  fuel:    { color: "#60A5FA",                label: "FUEL"    },
+  rest:    { color: "#C084FC",                label: "REST"    },
+  break:   { color: "var(--status-off)",      label: "BREAK"   },
+  stop:    { color: "var(--text-secondary)",  label: "STOP"    },
+};
+
+function RouteInstructions({ route }) {
   if (!route) return null;
-  const { total_miles, legs } = route;
+  const { total_miles, instructions, legs } = route;
+
+  const total_hours = legs?.reduce((s, l) => s + l.duration_hours, 0) ?? 0;
+
   return (
     <div className="trip-summary">
-      <div
-        style={{
-          fontSize: "var(--text-xs)",
-          fontWeight: 600,
-          color: "var(--text-secondary)",
-          letterSpacing: "0.08em",
-          textTransform: "uppercase",
-          marginBottom: "var(--s3)",
-        }}
-      >
+      <div style={{
+        fontSize: "var(--text-xs)",
+        fontWeight: 600,
+        color: "var(--text-secondary)",
+        letterSpacing: "0.08em",
+        textTransform: "uppercase",
+        marginBottom: "var(--s3)",
+      }}>
         Trip Summary
       </div>
-      <div className="trip-stat">
-        <span className="trip-stat__label">Total Distance</span>
-        <span className="trip-stat__value">{total_miles.toFixed(1)} mi</span>
-      </div>
-      {legs?.map((leg, i) => (
-        <div className="trip-stat" key={i}>
-          <span className="trip-stat__label">Leg {i + 1}</span>
-          <span className="trip-stat__value">
-            {leg.distance_miles.toFixed(1)} mi /{" "}
-            {leg.duration_hours.toFixed(1)} hr
-          </span>
+
+      {/* Totals row */}
+      <div style={{ display: "flex", gap: "var(--s4)", marginBottom: "var(--s4)" }}>
+        <div>
+          <div style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginBottom: 2 }}>DISTANCE</div>
+          <div style={{ fontSize: "var(--text-base)", fontWeight: 700, color: "var(--accent)" }}>
+            {total_miles.toFixed(1)} mi
+          </div>
         </div>
-      ))}
+        <div>
+          <div style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginBottom: 2 }}>DRIVE TIME</div>
+          <div style={{ fontSize: "var(--text-base)", fontWeight: 700, color: "var(--text-primary)" }}>
+            {total_hours.toFixed(1)} hr
+          </div>
+        </div>
+        <div>
+          <div style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginBottom: 2 }}>STOPS</div>
+          <div style={{ fontSize: "var(--text-base)", fontWeight: 700, color: "var(--text-primary)" }}>
+            {instructions?.filter(s => s.type !== "drive").length ?? 0}
+          </div>
+        </div>
+      </div>
+
+      {/* Step-by-step instructions */}
+      {instructions?.length > 0 && (
+        <>
+          <div style={{
+            fontSize: "var(--text-xs)",
+            fontWeight: 600,
+            color: "var(--text-secondary)",
+            letterSpacing: "0.08em",
+            textTransform: "uppercase",
+            marginBottom: "var(--s3)",
+            borderTop: "1px solid var(--border)",
+            paddingTop: "var(--s3)",
+          }}>
+            Route Instructions
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: "var(--s2)" }}>
+            {instructions.map((step, i) => {
+              const style = STEP_STYLES[step.type] ?? STEP_STYLES.stop;
+              return (
+                <div key={i} style={{
+                  display: "flex",
+                  alignItems: "flex-start",
+                  gap: "var(--s3)",
+                  padding: "var(--s2) var(--s3)",
+                  background: "var(--surface-2)",
+                  borderLeft: `2px solid ${style.color}`,
+                }}>
+                  <div style={{ display: "flex", flexDirection: "column", minWidth: 32, flexShrink: 0 }}>
+                    <span style={{ fontSize: "9px", color: style.color, fontWeight: 700, letterSpacing: "0.06em" }}>
+                      {style.label}
+                    </span>
+                    <span style={{ fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>
+                      {step.time}
+                    </span>
+                  </div>
+                  <span style={{ fontSize: "var(--text-xs)", color: "var(--text-primary)", lineHeight: 1.4 }}>
+                    {step.text}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -102,7 +167,7 @@ export default function App() {
             </div>
           )}
 
-          {hasResult && <TripSummary route={result.route} />}
+          {hasResult && <RouteInstructions route={result.route} />}
 
           {/* Status Legend */}
           {(hasResult || loading) && (
