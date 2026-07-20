@@ -1,154 +1,84 @@
 # ELD Trip Planner
 
-FMCSA-compliant ELD daily log sheet generator for truck drivers. Enter trip details → get an interactive route map + auto-generated HOS log sheets.
+An interactive web application designed for commercial truck drivers and dispatchers to plan routes while automatically generating FMCSA-compliant Hours of Service (HOS) daily log sheets. 
 
-Built for the Spotter AI take-home assessment.
-
----
-
-## Stack
-
-| Layer | Technology |
-|---|---|
-| Backend | Django 4.2 + Django REST Framework |
-| Frontend | React 19 + Vite |
-| Map | Leaflet + OpenStreetMap (CartoDB dark tiles) |
-| Routing | OSRM public API (free, no key) |
-| Geocoding | Nominatim / OpenStreetMap (free, no key) |
-| Font | JetBrains Mono |
-| DB | SQLite (stateless, no persistence needed) |
+Enter your current location, pickup and dropoff points, and your current cycle usage to see a complete route breakdown, rest/fuel stops, and daily log grids instantly.
 
 ---
 
-## Local Setup
+## Features
 
-### Backend
+- **Automated Routing & Stop Allocation**: Computes the optimal driving path from your starting location, through pickup, to dropoff.
+- **HOS Compliance Simulation**: The engine simulates your entire shift under FMCSA §395.3 rules, dynamically calculating where and when you need:
+  - 10-hour mandatory rest breaks.
+  - 30-minute breaks after 8 hours of driving.
+  - 30-minute fuel stops every 1,000 miles.
+  - Automatic 34-hour restarts if cycle limits are reached.
+- **Interactive Map Overlay**: Plots route lines with distinct map markers representing your starting point, pickup and dropoff locations, rest stops, and fueling points.
+- **FMCSA-Style Daily Log Sheets**: Automatically draws daily ELD log grids (Off Duty, Sleeper Berth, Driving, On Duty) with 15-minute resolution, exact hour totals, and timestamped remarks.
+- **Modern Monospace Design**: Styled with a dark-mode theme, tabular numerals for digit alignment, and high-readability JetBrains Mono typography.
 
+---
+
+## How It Works (HOS Rules Applied)
+
+The system automatically schedules your trip segments based on the following property-carrying driver rules:
+- **11-Hour Driving Limit**: Drivers are restricted to a maximum of 11 hours of driving time per shift.
+- **14-Hour On-Duty Window**: Driving is prohibited once 14 consecutive hours have passed since coming on duty.
+- **30-Minute Rest Break**: A 30-minute break is scheduled if more than 8 hours have elapsed since the driver's last off-duty period of at least 30 minutes.
+- **10 Consecutive Hours Off-Duty**: Required to reset the 11/14-hour clocks between shifts.
+- **70-Hour / 8-Day Limit**: Tracks driving/on-duty hours against a rolling 70-hour cycle. If the cycle is exhausted, a 34-hour restart period is automatically scheduled.
+- **Stops & Administrative Tasks**: Allocates 1 hour of on-duty time for pickup and another 1 hour for dropoff.
+
+---
+
+## Getting Started
+
+### Local Installation
+
+Clone this repository and follow the instructions below to run the application locally.
+
+#### Prerequisites
+- Python 3.9+ installed.
+- Node.js and npm installed.
+
+#### 1. Start the Backend API
 ```bash
 cd backend
 pip3 install -r requirements.txt
 python3 manage.py migrate
 python3 manage.py runserver 8000
 ```
+The backend API service will start on `http://localhost:8000`.
 
-Backend runs at `http://localhost:8000`.
-
-### Frontend
-
+#### 2. Start the Frontend App
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
-
-Frontend runs at `http://localhost:5173`.
-
----
-
-## API
-
-### `POST /api/plan-trip/`
-
-**Request:**
-```json
-{
-  "current_location": "Dallas, TX",
-  "pickup_location": "Fort Worth, TX",
-  "dropoff_location": "Oklahoma City, OK",
-  "current_cycle_used": 12.5
-}
-```
-
-**Response:**
-```json
-{
-  "route": {
-    "polyline": [[lat, lng], ...],
-    "stops": [{"type": "current|pickup|dropoff", "lat": ..., "lng": ..., "label": "..."}],
-    "total_miles": 232.14,
-    "legs": [{"distance_miles": 32.3, "duration_hours": 0.68}, ...]
-  },
-  "logs": [
-    {
-      "date": "2026-07-20",
-      "segments": [{"status": "on_duty", "start": "00:00", "end": "01:00", "miles": 0, "location": "Fort Worth, TX"}, ...],
-      "totals": {"off_duty": 17.82, "sleeper_berth": 0, "driving": 4.18, "on_duty": 2.0},
-      "total_miles": 232.13
-    }
-  ]
-}
-```
+The frontend interface will open on `http://localhost:5173`.
 
 ---
 
-## HOS Rules Implemented (§395.3)
+## Technical Architecture
 
-- **11-hour driving limit** per shift
-- **14-hour on-duty window** (starts at first on-duty event, non-extendable)
-- **30-minute break** after 8 cumulative driving hours
-- **10-hour off-duty rest** between shifts (resets 11/14-hr clocks)
-- **70-hour / 8-day cycle** rolling limit (uses `current_cycle_used` as starting balance)
-- **34-hour restart** auto-inserted if 70-hr cycle would be exceeded
-- **Fuel stop every 1,000 miles** (30 min, on-duty not driving)
-- **1-hour pickup** and **1-hour dropoff** (on-duty not driving)
+The application is structured into two main components:
 
-Out of scope (per PRD): sleeper berth split, 60/7 toggle, adverse driving, short-haul.
+### Backend (Django REST Framework)
+- **Geocoding Service**: Resolves location coordinates via OpenStreetMap Nominatim.
+- **Routing Service**: Retrieves route paths and leg statistics via the open OSRM API.
+- **HOS Simulation Engine**: Walks through the chronological steps of the trip, enforcing FMCSA rules and outputting status segments.
+- **Log Sheet Builder**: Organizes absolute time segments into per-day structures, ensuring all hours sum to exactly 24:00.
 
----
-
-## Project Structure
-
-```
-truck-trip-planner/
-├── backend/
-│   ├── config/           # Django project settings & URLs
-│   ├── eld/
-│   │   ├── services/
-│   │   │   ├── geocode.py      # Nominatim geocoding
-│   │   │   ├── routing.py      # OSRM route + polyline decode
-│   │   │   ├── hos_engine.py   # HOS simulation (the core logic)
-│   │   │   └── log_builder.py  # Per-day FMCSA Day objects
-│   │   ├── serializers.py
-│   │   ├── views.py
-│   │   └── urls.py
-│   └── requirements.txt
-└── frontend/
-    └── src/
-        ├── api/
-        │   └── planTrip.js         # fetch wrapper
-        ├── components/
-        │   ├── TripForm.jsx         # 4-field input form
-        │   ├── RouteMap.jsx         # Leaflet map + markers
-        │   ├── LogSheet.jsx         # SVG ELD grid renderer
-        │   └── LogSheetList.jsx     # Tab navigation for multi-day
-        ├── App.jsx
-        └── index.css               # Design system (JetBrains Mono, dark mode, amber)
-```
+### Frontend (React + Vite)
+- **Interactive Maps**: Uses `react-leaflet` to display OSM maps, routes, and points of interest.
+- **SVG Log Renderers**: Renders precise grid lines, labels, trace paths, and vertical transition lines.
 
 ---
 
-## Deploy
+## Deployment Configs
 
-### Backend (Render)
-
-1. Create a new **Web Service** on [render.com](https://render.com)
-2. Connect your GitHub repo, set root directory to `backend/`
-3. Build command: `pip install -r requirements.txt`
-4. Start command: `gunicorn config.wsgi:application`
-5. Add env var: `PYTHON_VERSION=3.11`
-
-### Frontend (Vercel)
-
-1. Import your repo on [vercel.com](https://vercel.com)
-2. Set root directory to `frontend/`
-3. Add env var: `VITE_API_URL=https://your-render-backend.onrender.com/api`
-4. Deploy — Vercel auto-detects Vite
-
----
-
-## Deliverables
-
-- [x] GitHub repo (backend + frontend, this README)
-- [ ] Hosted frontend (Vercel) pointing to hosted backend
-- [ ] 3–5 min Loom walkthrough
-- [x] Log sheets sum to 24 hrs/day and match FMCSA grid format
+Deployment configuration files are included for quick hosting:
+- **Render (`render.yaml`)**: Out-of-the-box configuration for hosting the Django API.
+- **Vercel (`vercel.json`)**: Configured for static hosting of the Vite/React frontend.
