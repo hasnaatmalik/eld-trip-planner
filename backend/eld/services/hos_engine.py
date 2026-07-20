@@ -50,6 +50,7 @@ class SimState:
     driving_since_last_break: float = 0.0 # hours driven since last 30-min break
     cycle_used: float = 0.0               # total on-duty hours this 8-day cycle
     miles_since_fuel: float = 0.0         # miles since last fuel stop
+    total_miles_driven: float = 0.0       # accumulated miles since start of trip
     segments: list = field(default_factory=list)
 
     def shift_elapsed(self) -> float:
@@ -83,10 +84,12 @@ def _add_segment(state: SimState, status: str, duration: float,
         "start": round(state.clock, 6),
         "end": round(state.clock + duration, 6),
         "miles": round(miles, 4),
+        "cumulative_miles": round(state.total_miles_driven, 4),
         "location": location,
         "remark": remark,
     })
     state.clock += duration
+    state.total_miles_driven += miles
 
 
 def _begin_shift(state: SimState):
@@ -222,42 +225,41 @@ def simulate(
     pickup_location: str,
     dropoff_location: str,
     current_cycle_used: float,
-    leg1: dict,   # {distance_miles, duration_hours}
-    leg2: dict,   # {distance_miles, duration_hours}
+    leg1: dict,   # {distance_miles, duration_hours} (current -> pickup)
+    leg2: dict,   # {distance_miles, duration_hours} (pickup -> dropoff)
 ) -> list[dict]:
     """
     Run the full HOS simulation and return a flat list of Segment dicts.
-    Sequence: [on_duty pickup 1hr] [drive leg1] [on_duty dropoff 1hr] [drive leg2]
+    Sequence: [drive leg1 (current -> pickup)] [on_duty pickup 1hr] [drive leg2 (pickup -> dropoff)] [on_duty dropoff 1hr]
     """
     state = SimState(cycle_used=current_cycle_used)
 
-    # 1) Pickup (On Duty, Not Driving) — 1 hour
-    pickup_short = pickup_location.split(',')[0]
-    _do_on_duty(state, PICKUP_DURATION, location=pickup_location,
-                remark=f"Pickup at {pickup_short}")
-
-    # 2) Drive leg 1: pickup → dropoff  (leg index 0 in route.legs)
+    # 1) Drive leg 1: current → pickup
     _do_driving(
         state,
         distance_miles=leg1["distance_miles"],
         duration_hours=leg1["duration_hours"],
+        start_location=current_location,
+        end_location=pickup_location,
+    )
+
+    # 2) Pickup (On Duty, Not Driving) — 1 hour
+    pickup_short = pickup_location.split(',')[0]
+    _do_on_duty(state, PICKUP_DURATION, location=pickup_location,
+                remark=f"Pickup at {pickup_short}")
+
+    # 3) Drive leg 2: pickup → dropoff
+    _do_driving(
+        state,
+        distance_miles=leg2["distance_miles"],
+        duration_hours=leg2["duration_hours"],
         start_location=pickup_location,
         end_location=dropoff_location,
     )
 
-    # 3) Dropoff (On Duty, Not Driving) — 1 hour
+    # 4) Dropoff (On Duty, Not Driving) — 1 hour
     dropoff_short = dropoff_location.split(',')[0]
     _do_on_duty(state, DROPOFF_DURATION, location=dropoff_location,
                 remark=f"Dropoff at {dropoff_short}")
-
-    # 4) Drive leg 2: dropoff → ? (for multi-stop; if only 2 legs this may be 0)
-    if leg2 and leg2.get("distance_miles", 0) > 0:
-        _do_driving(
-            state,
-            distance_miles=leg2["distance_miles"],
-            duration_hours=leg2["duration_hours"],
-            start_location=dropoff_location,
-            end_location=current_location,
-        )
 
     return state.segments

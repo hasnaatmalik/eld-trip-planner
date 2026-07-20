@@ -97,6 +97,7 @@ def build_logs(segments: list[dict], trip_start_date: date = None) -> list[dict]
                 "start": _hours_to_hhmm(clipped_start - day_start),
                 "end": _hours_to_hhmm(clipped_end - day_start),
                 "miles": round(clipped_miles, 2),
+                "cumulative_miles": seg.get("cumulative_miles", 0.0),
                 "location": seg.get("location"),
                 "remark": carry_remark,
             })
