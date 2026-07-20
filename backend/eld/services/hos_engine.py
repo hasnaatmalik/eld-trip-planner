@@ -1,0 +1,251 @@
+"""
+eld/services/hos_engine.py
+
+FMCSA HOS simulation engine (§395.3, 70-hour/8-day property-carrying driver).
+
+Rules enforced:
+- 11-hour driving limit per shift
+- 14-hour on-duty window (non-extendable) per shift
+- 30-minute break after 8 cumulative hours of driving
+- 10 consecutive hours off-duty between shifts (resets 11/14 clocks)
+- 70-hour/8-day rolling cycle (current_cycle_used as starting balance)
+- 34-hour restart injected automatically if 70-hr limit would be exceeded
+- Fuel stop every 1,000 miles (30 min, on_duty status)
+- 1-hour pickup and 1-hour dropoff (on_duty status)
+
+Output: list of Segment dicts
+  {
+    "status": "off_duty" | "driving" | "on_duty" | "sleeper_berth",
+    "start":  float,   # hours since start of trip (absolute clock)
+    "end":    float,
+    "miles":  float,   # miles driven in this segment (0 for non-driving)
+    "location": str | None,
+  }
+"""
+
+from dataclasses import dataclass, field
+from typing import Optional
+
+
+# ── Constants ──────────────────────────────────────────────────────────────────
+MAX_DRIVING_PER_SHIFT = 11.0       # hours
+MAX_ON_DUTY_WINDOW = 14.0          # hours (from first on-duty event of shift)
+BREAK_TRIGGER_HOURS = 8.0          # cumulative driving before mandatory break
+BREAK_DURATION = 0.5               # hours
+REST_DURATION = 10.0               # hours (resets clocks)
+RESTART_DURATION = 34.0            # hours (resets 70-hr cycle)
+MAX_CYCLE_HOURS = 70.0             # 8-day cycle limit
+FUEL_INTERVAL_MILES = 1000.0       # miles between fuel stops
+FUEL_STOP_DURATION = 0.5           # hours
+PICKUP_DURATION = 1.0              # hours, on_duty
+DROPOFF_DURATION = 1.0             # hours, on_duty
+MPH_ASSUMED = 55.0                 # fallback; we use real duration from OSRM
+
+
+@dataclass
+class SimState:
+    clock: float = 0.0                    # absolute hours from trip start
+    driving_this_shift: float = 0.0       # hours driven since last 10-hr rest
+    on_duty_window_start: Optional[float] = None   # clock time when shift started
+    driving_since_last_break: float = 0.0 # hours driven since last 30-min break
+    cycle_used: float = 0.0               # total on-duty hours this 8-day cycle
+    miles_since_fuel: float = 0.0         # miles since last fuel stop
+    segments: list = field(default_factory=list)
+
+    def shift_elapsed(self) -> float:
+        if self.on_duty_window_start is None:
+            return 0.0
+        return self.clock - self.on_duty_window_start
+
+    def driving_remaining(self) -> float:
+        return max(0.0, MAX_DRIVING_PER_SHIFT - self.driving_this_shift)
+
+    def window_remaining(self) -> float:
+        if self.on_duty_window_start is None:
+            return MAX_ON_DUTY_WINDOW
+        elapsed = self.shift_elapsed()
+        return max(0.0, MAX_ON_DUTY_WINDOW - elapsed)
+
+    def break_needed(self) -> bool:
+        return self.driving_since_last_break >= BREAK_TRIGGER_HOURS
+
+    def cycle_remaining(self) -> float:
+        return max(0.0, MAX_CYCLE_HOURS - self.cycle_used)
+
+
+def _add_segment(state: SimState, status: str, duration: float,
+                 miles: float = 0.0, location: str = None):
+    """Append a segment to the simulation log."""
+    if duration <= 0:
+        return
+    state.segments.append({
+        "status": status,
+        "start": round(state.clock, 6),
+        "end": round(state.clock + duration, 6),
+        "miles": round(miles, 4),
+        "location": location,
+    })
+    state.clock += duration
+
+
+def _begin_shift(state: SimState):
+    """Mark the start of a new 14-hour on-duty window."""
+    if state.on_duty_window_start is None:
+        state.on_duty_window_start = state.clock
+
+
+def _take_rest(state: SimState, location: str = None):
+    """Insert a 10-hour off-duty rest, resetting shift clocks."""
+    _add_segment(state, "off_duty", REST_DURATION, location=location)
+    state.driving_this_shift = 0.0
+    state.driving_since_last_break = 0.0
+    state.on_duty_window_start = None
+
+
+def _take_34hr_restart(state: SimState, location: str = None):
+    """Insert a 34-hour off-duty restart, resetting cycle."""
+    _add_segment(state, "off_duty", RESTART_DURATION, location=location)
+    state.driving_this_shift = 0.0
+    state.driving_since_last_break = 0.0
+    state.on_duty_window_start = None
+    state.cycle_used = 0.0  # full cycle reset
+
+
+def _take_break(state: SimState, location: str = None):
+    """Insert a 30-minute break (logged as off_duty)."""
+    _add_segment(state, "off_duty", BREAK_DURATION, location=location)
+    state.driving_since_last_break = 0.0
+
+
+def _do_on_duty(state: SimState, duration: float, location: str = None):
+    """
+    Add an on-duty (not driving) block, handling cycle limit.
+    May inject a 34-hr restart if needed.
+    """
+    _begin_shift(state)
+    remaining = state.cycle_remaining()
+    if duration > remaining:
+        # Would exceed cycle — restart first
+        _take_34hr_restart(state, location=location)
+        _begin_shift(state)
+    _add_segment(state, "on_duty", duration, location=location)
+    state.cycle_used += duration
+
+
+def _do_driving(state: SimState, distance_miles: float, duration_hours: float,
+                start_location: str = None, end_location: str = None):
+    """
+    Drive a leg, splitting as needed to honour all HOS limits.
+    Inserts breaks, rests, and fuel stops as required.
+    """
+    remaining_miles = distance_miles
+    remaining_hours = duration_hours
+    speed = distance_miles / duration_hours if duration_hours > 0 else MPH_ASSUMED
+
+    _begin_shift(state)
+
+    while remaining_hours > 1e-6:
+        # ── Check 30-min break ────────────────────────────────────────────────
+        if state.driving_since_last_break >= BREAK_TRIGGER_HOURS:
+            _take_break(state, location=start_location)
+            # After break the 14-hr window is still ticking — check it
+            if state.window_remaining() <= 0:
+                _take_rest(state, location=start_location)
+                _begin_shift(state)
+
+        # ── How much can we drive right now? ───────────────────────────────────
+        can_drive_shift = state.driving_remaining()
+        can_drive_window = state.window_remaining()
+        can_drive_break = max(0.0, BREAK_TRIGGER_HOURS - state.driving_since_last_break)
+        can_drive_cycle = state.cycle_remaining()
+
+        # Miles to next forced fuel stop
+        miles_to_fuel = max(0.0, FUEL_INTERVAL_MILES - state.miles_since_fuel)
+        hours_to_fuel = miles_to_fuel / speed if speed > 0 else float('inf')
+
+        # The binding constraint for this sub-segment
+        chunk_hours = min(
+            remaining_hours,
+            can_drive_shift,
+            can_drive_window,
+            can_drive_break,
+            can_drive_cycle,
+            hours_to_fuel,
+        )
+
+        if chunk_hours <= 1e-6:
+            # All limits exhausted — determine which rest is needed
+            if can_drive_cycle <= 1e-6:
+                _take_34hr_restart(state, location=start_location)
+            elif can_drive_shift <= 1e-6 or can_drive_window <= 1e-6:
+                _take_rest(state, location=start_location)
+            else:
+                _take_break(state, location=start_location)
+            _begin_shift(state)
+            continue
+
+        # ── Drive the chunk ───────────────────────────────────────────────────
+        chunk_miles = chunk_hours * speed
+        _add_segment(state, "driving", chunk_hours, miles=chunk_miles,
+                     location=start_location)
+        state.driving_this_shift += chunk_hours
+        state.driving_since_last_break += chunk_hours
+        state.cycle_used += chunk_hours
+        state.miles_since_fuel += chunk_miles
+        remaining_hours -= chunk_hours
+        remaining_miles -= chunk_miles
+
+        # ── Fuel stop if milestone reached ────────────────────────────────────
+        if state.miles_since_fuel >= FUEL_INTERVAL_MILES - 0.01:
+            state.miles_since_fuel = 0.0
+            # Only add fuel stop if there's still driving left
+            if remaining_hours > 1e-6:
+                _do_on_duty(state, FUEL_STOP_DURATION, location=start_location)
+
+        # ── Exhausted shift or window — take rest ─────────────────────────────
+        if remaining_hours > 1e-6:
+            if state.driving_remaining() <= 1e-6 or state.window_remaining() <= 1e-6:
+                _take_rest(state, location=end_location)
+                _begin_shift(state)
+
+
+def simulate(
+    current_location: str,
+    pickup_location: str,
+    dropoff_location: str,
+    current_cycle_used: float,
+    leg1: dict,   # {distance_miles, duration_hours}
+    leg2: dict,   # {distance_miles, duration_hours}
+) -> list[dict]:
+    """
+    Run the full HOS simulation and return a flat list of Segment dicts.
+    Sequence: [on_duty pickup 1hr] [drive leg1] [on_duty dropoff 1hr] [drive leg2]
+    """
+    state = SimState(cycle_used=current_cycle_used)
+
+    # 1) Pickup (On Duty, Not Driving) — 1 hour
+    _do_on_duty(state, PICKUP_DURATION, location=pickup_location)
+
+    # 2) Drive leg 1: pickup → dropoff  (leg index 0 in route.legs)
+    _do_driving(
+        state,
+        distance_miles=leg1["distance_miles"],
+        duration_hours=leg1["duration_hours"],
+        start_location=pickup_location,
+        end_location=dropoff_location,
+    )
+
+    # 3) Dropoff (On Duty, Not Driving) — 1 hour
+    _do_on_duty(state, DROPOFF_DURATION, location=dropoff_location)
+
+    # 4) Drive leg 2: dropoff → ? (for multi-stop; if only 2 legs this may be 0)
+    if leg2 and leg2.get("distance_miles", 0) > 0:
+        _do_driving(
+            state,
+            distance_miles=leg2["distance_miles"],
+            duration_hours=leg2["duration_hours"],
+            start_location=dropoff_location,
+            end_location=current_location,
+        )
+
+    return state.segments
