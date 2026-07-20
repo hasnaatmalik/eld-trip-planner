@@ -74,7 +74,7 @@ class SimState:
 
 
 def _add_segment(state: SimState, status: str, duration: float,
-                 miles: float = 0.0, location: str = None):
+                 miles: float = 0.0, location: str = None, remark: str = None):
     """Append a segment to the simulation log."""
     if duration <= 0:
         return
@@ -84,6 +84,7 @@ def _add_segment(state: SimState, status: str, duration: float,
         "end": round(state.clock + duration, 6),
         "miles": round(miles, 4),
         "location": location,
+        "remark": remark,
     })
     state.clock += duration
 
@@ -96,7 +97,8 @@ def _begin_shift(state: SimState):
 
 def _take_rest(state: SimState, location: str = None):
     """Insert a 10-hour off-duty rest, resetting shift clocks."""
-    _add_segment(state, "off_duty", REST_DURATION, location=location)
+    remark = f"10-hr rest{' at ' + location.split(',')[0] if location else ''}"
+    _add_segment(state, "off_duty", REST_DURATION, location=location, remark=remark)
     state.driving_this_shift = 0.0
     state.driving_since_last_break = 0.0
     state.on_duty_window_start = None
@@ -104,7 +106,8 @@ def _take_rest(state: SimState, location: str = None):
 
 def _take_34hr_restart(state: SimState, location: str = None):
     """Insert a 34-hour off-duty restart, resetting cycle."""
-    _add_segment(state, "off_duty", RESTART_DURATION, location=location)
+    remark = f"34-hr restart{' at ' + location.split(',')[0] if location else ''}"
+    _add_segment(state, "off_duty", RESTART_DURATION, location=location, remark=remark)
     state.driving_this_shift = 0.0
     state.driving_since_last_break = 0.0
     state.on_duty_window_start = None
@@ -113,11 +116,12 @@ def _take_34hr_restart(state: SimState, location: str = None):
 
 def _take_break(state: SimState, location: str = None):
     """Insert a 30-minute break (logged as off_duty)."""
-    _add_segment(state, "off_duty", BREAK_DURATION, location=location)
+    remark = f"30-min break{' at ' + location.split(',')[0] if location else ''}"
+    _add_segment(state, "off_duty", BREAK_DURATION, location=location, remark=remark)
     state.driving_since_last_break = 0.0
 
 
-def _do_on_duty(state: SimState, duration: float, location: str = None):
+def _do_on_duty(state: SimState, duration: float, location: str = None, remark: str = None):
     """
     Add an on-duty (not driving) block, handling cycle limit.
     May inject a 34-hr restart if needed.
@@ -128,7 +132,7 @@ def _do_on_duty(state: SimState, duration: float, location: str = None):
         # Would exceed cycle — restart first
         _take_34hr_restart(state, location=location)
         _begin_shift(state)
-    _add_segment(state, "on_duty", duration, location=location)
+    _add_segment(state, "on_duty", duration, location=location, remark=remark)
     state.cycle_used += duration
 
 
@@ -186,8 +190,10 @@ def _do_driving(state: SimState, distance_miles: float, duration_hours: float,
 
         # ── Drive the chunk ───────────────────────────────────────────────────
         chunk_miles = chunk_hours * speed
+        dest_short = end_location.split(',')[0] if end_location else ''
+        drive_remark = f"En route to {dest_short}" if dest_short else "Driving"
         _add_segment(state, "driving", chunk_hours, miles=chunk_miles,
-                     location=start_location)
+                     location=start_location, remark=drive_remark)
         state.driving_this_shift += chunk_hours
         state.driving_since_last_break += chunk_hours
         state.cycle_used += chunk_hours
@@ -200,7 +206,9 @@ def _do_driving(state: SimState, distance_miles: float, duration_hours: float,
             state.miles_since_fuel = 0.0
             # Only add fuel stop if there's still driving left
             if remaining_hours > 1e-6:
-                _do_on_duty(state, FUEL_STOP_DURATION, location=start_location)
+                loc_short = start_location.split(',')[0] if start_location else ''
+                _do_on_duty(state, FUEL_STOP_DURATION, location=start_location,
+                            remark=f"Fuel stop at {loc_short}" if loc_short else "Fuel stop")
 
         # ── Exhausted shift or window — take rest ─────────────────────────────
         if remaining_hours > 1e-6:
@@ -224,7 +232,9 @@ def simulate(
     state = SimState(cycle_used=current_cycle_used)
 
     # 1) Pickup (On Duty, Not Driving) — 1 hour
-    _do_on_duty(state, PICKUP_DURATION, location=pickup_location)
+    pickup_short = pickup_location.split(',')[0]
+    _do_on_duty(state, PICKUP_DURATION, location=pickup_location,
+                remark=f"Pickup at {pickup_short}")
 
     # 2) Drive leg 1: pickup → dropoff  (leg index 0 in route.legs)
     _do_driving(
@@ -236,7 +246,9 @@ def simulate(
     )
 
     # 3) Dropoff (On Duty, Not Driving) — 1 hour
-    _do_on_duty(state, DROPOFF_DURATION, location=dropoff_location)
+    dropoff_short = dropoff_location.split(',')[0]
+    _do_on_duty(state, DROPOFF_DURATION, location=dropoff_location,
+                remark=f"Dropoff at {dropoff_short}")
 
     # 4) Drive leg 2: dropoff → ? (for multi-stop; if only 2 legs this may be 0)
     if leg2 and leg2.get("distance_miles", 0) > 0:

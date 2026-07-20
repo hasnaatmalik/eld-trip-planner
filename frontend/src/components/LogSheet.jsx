@@ -110,17 +110,22 @@ export default function LogSheet({ day }) {
   }
 
   // ── Remarks ───────────────────────────────────────────────────────────────
-  const remarkEvents = segments
-    .filter((s) => s.location)
-    .map((s) => ({ time: hhmm(s.start), label: s.location }));
+  // Collect segments that have a remark (status changes with meaningful text)
+  const remarkItems = segments
+    .filter((s) => s.remark)
+    .map((s) => ({ time: s.start, remark: s.remark, status: s.status }));
 
-  // Deduplicate by time
-  const seenTimes = new Set();
-  const deduped = remarkEvents.filter((r) => {
-    if (seenTimes.has(r.time)) return false;
-    seenTimes.add(r.time);
+  // Deduplicate by (time + remark) in case of floating-point collisions
+  const seenKeys = new Set();
+  const remarks = remarkItems.filter((r) => {
+    const key = `${r.time}|${r.remark}`;
+    if (seenKeys.has(key)) return false;
+    seenKeys.add(key);
     return true;
   });
+
+  // Keep the tick-mark positions for the SVG grid
+  const tickTimes = remarks.map((r) => hhmm(r.time));
 
   return (
     <div className="logsheet-wrapper">
@@ -343,7 +348,20 @@ export default function LogSheet({ day }) {
             TOTAL
           </text>
 
-          {/* ── Remarks row ──────────────────────────────────────────────── */}
+          {tickTimes.map((t, i) => (
+            <line
+              key={i}
+              x1={tx(t)}
+              y1={HEADER_H + ROW_H * 4}
+              x2={tx(t)}
+              y2={HEADER_H + ROW_H * 4 + REMARKS_H}
+              stroke="var(--accent)"
+              strokeWidth={0.85}
+              opacity={0.6}
+            />
+          ))}
+
+          {/* REMARKS label inside SVG band */}
           <rect
             x={0}
             y={HEADER_H + ROW_H * 4}
@@ -364,33 +382,77 @@ export default function LogSheet({ day }) {
             REMARKS
           </text>
 
-          {deduped.map((r, i) => (
-            <g key={i}>
-              <line
-                x1={tx(r.time)}
-                y1={HEADER_H + ROW_H * 4}
-                x2={tx(r.time)}
-                y2={HEADER_H + ROW_H * 4 + REMARKS_H}
-                stroke="var(--border-light)"
-                strokeWidth={0.75}
-              />
-              <text
-                x={tx(r.time) + 3}
-                y={HEADER_H + ROW_H * 4 + REMARKS_H / 2}
-                dominantBaseline="middle"
-                fontSize="7.5"
-                fill="var(--text-secondary)"
-                fontFamily="JetBrains Mono, monospace"
-              >
-                {r.label?.split(",")[0] || ""}
-              </text>
-            </g>
+          {tickTimes.map((t, i) => (
+            <line
+              key={i}
+              x1={tx(t)}
+              y1={HEADER_H + ROW_H * 4}
+              x2={tx(t)}
+              y2={HEADER_H + ROW_H * 4 + REMARKS_H}
+              stroke="var(--accent)"
+              strokeWidth={0.85}
+              opacity={0.5}
+            />
           ))}
         </svg>
       </div>
 
+      {/* ── Remarks list (HTML, below SVG) ───────────────────────────── */}
+      {remarks.length > 0 && (
+        <div style={{
+          marginTop: "var(--s3)",
+          paddingTop: "var(--s3)",
+          borderTop: "1px solid var(--border)",
+        }}>
+          <div style={{
+            fontSize: "var(--text-xs)",
+            fontWeight: 600,
+            color: "var(--text-secondary)",
+            letterSpacing: "0.08em",
+            textTransform: "uppercase",
+            marginBottom: "var(--s3)",
+          }}>
+            Remarks
+          </div>
+          <div style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))",
+            gap: "var(--s2) var(--s6)",
+          }}>
+            {remarks.map((r, i) => (
+              <div
+                key={i}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "var(--s3)",
+                  borderLeft: "2px solid var(--accent)",
+                  paddingLeft: "var(--s3)",
+                }}
+              >
+                <span style={{
+                  fontSize: "var(--text-xs)",
+                  color: "var(--accent)",
+                  fontWeight: 600,
+                  minWidth: 36,
+                  flexShrink: 0,
+                }}>
+                  {r.time}
+                </span>
+                <span style={{
+                  fontSize: "var(--text-sm)",
+                  color: "var(--text-primary)",
+                }}>
+                  {r.remark}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Totals summary bar */}
-      <div className="totals-bar">
+      <div className="totals-bar" style={{ marginTop: "var(--s4)" }}>
         {STATUS_ORDER.map((s) => (
           <div className="totals-bar__item" key={s}>
             <span

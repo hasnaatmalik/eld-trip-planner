@@ -88,12 +88,17 @@ def build_logs(segments: list[dict], trip_start_date: date = None) -> list[dict]
             proportion = duration / seg_duration if seg_duration > 0 else 0
             clipped_miles = seg.get("miles", 0.0) * proportion
 
+            # Only carry the remark when the segment starts on this day
+            # (avoid duplicating a remark that already appeared on a previous day)
+            carry_remark = seg.get("remark") if clipped_start == seg_start else None
+
             day_segs.append({
                 "status": seg["status"],
                 "start": _hours_to_hhmm(clipped_start - day_start),
                 "end": _hours_to_hhmm(clipped_end - day_start),
                 "miles": round(clipped_miles, 2),
                 "location": seg.get("location"),
+                "remark": carry_remark,
             })
             covered_until = max(covered_until, clipped_end)
             day_miles += clipped_miles
@@ -108,6 +113,7 @@ def build_logs(segments: list[dict], trip_start_date: date = None) -> list[dict]
                     "end": "24:00",
                     "miles": 0.0,
                     "location": None,
+                    "remark": None,
                 })
 
         # Skip completely empty days
