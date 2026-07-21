@@ -27,7 +27,20 @@ Day dict:
         "on_duty": float,
     },
     "total_miles": float,
+    "multi_shift": bool,  # True when this calendar day spans >1 HOS shift
 }
+
+shift_summaries: [
+    {
+        "shift": int,             # 1-based shift number
+        "driving_hours": float,   # total driving in this shift
+        "on_duty_hours": float,   # driving + non-driving on-duty
+        "compliant": bool,        # driving_hours <= 11
+        "start_abs": float,       # absolute hour when shift began
+        "end_abs": float,         # absolute hour when shift ended (rest start)
+    },
+    ...
+]
 """
 from datetime import date, timedelta
 import math
@@ -142,3 +155,85 @@ def _hhmm_to_hours(hhmm: str) -> float:
     """Convert 'HH:MM' to fractional hours."""
     parts = hhmm.split(":")
     return int(parts[0]) + int(parts[1]) / 60.0
+
+
+# ── Rest durations that mark a shift boundary ─────────────────────────────────
+_SHIFT_BOUNDARY_STATUSES = {"sleeper_berth", "off_duty"}
+_MIN_SHIFT_REST_HOURS = 7.0  # 7-hr split sleeper is the shortest valid rest
+
+
+def build_shift_summaries(segments: list[dict]) -> list[dict]:
+    """
+    Walk the flat segment list and group segments into HOS shifts.
+
+    A shift boundary is a sleeper_berth or off_duty block that is:
+      - >= 7 hours  (split sleeper minimum)
+    The shift number resets after each such boundary.
+
+    Returns a list of shift summary dicts (see module docstring).
+    """
+    summaries = []
+    shift_num = 1
+    shift_drive = 0.0
+    shift_on_duty = 0.0
+    shift_start = segments[0]["start"] if segments else 0.0
+    prev_was_rest = False
+
+    for seg in segments:
+        duration = seg["end"] - seg["start"]
+        status = seg["status"]
+
+        if status in _SHIFT_BOUNDARY_STATUSES and duration >= _MIN_SHIFT_REST_HOURS:
+            # Close the current shift
+            summaries.append({
+                "shift": shift_num,
+                "driving_hours": round(shift_drive, 4),
+                "on_duty_hours": round(shift_drive + shift_on_duty, 4),
+                "compliant": shift_drive <= 11.0 + 1e-6,
+                "start_abs": round(shift_start, 4),
+                "end_abs": round(seg["start"], 4),
+            })
+            shift_num += 1
+            shift_drive = 0.0
+            shift_on_duty = 0.0
+            shift_start = seg["end"]
+            prev_was_rest = True
+        else:
+            prev_was_rest = False
+            if status == "driving":
+                shift_drive += duration
+            elif status == "on_duty":
+                shift_on_duty += duration
+
+    # Final open shift (trip end)
+    if shift_drive > 0 or shift_on_duty > 0:
+        last_end = segments[-1]["end"] if segments else shift_start
+        summaries.append({
+            "shift": shift_num,
+            "driving_hours": round(shift_drive, 4),
+            "on_duty_hours": round(shift_drive + shift_on_duty, 4),
+            "compliant": shift_drive <= 11.0 + 1e-6,
+            "start_abs": round(shift_start, 4),
+            "end_abs": round(last_end, 4),
+        })
+
+    return summaries
+
+
+def _mark_multi_shift_days(
+    days: list[dict], shift_summaries: list[dict]
+) -> None:
+    """
+    Tag each day dict with ``multi_shift=True`` when more than one HOS shift
+    overlaps that calendar day (absolute 24-hour window).
+    Mutates `days` in place.
+    """
+    for day_idx, day in enumerate(days):
+        day_start_abs = float(day_idx * 24)
+        day_end_abs = float((day_idx + 1) * 24)
+        overlapping_shifts = sum(
+            1
+            for s in shift_summaries
+            if s["start_abs"] < day_end_abs and s["end_abs"] > day_start_abs
+        )
+        day["multi_shift"] = overlapping_shifts > 1

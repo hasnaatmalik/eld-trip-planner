@@ -57,8 +57,8 @@ function fmt(h) {
   return `${h.toFixed(1)}h`;
 }
 
-export default function LogSheet({ day }) {
-  const { date, segments, totals, total_miles } = day;
+export default function LogSheet({ day, shiftSummaries }) {
+  const { date, segments, totals, total_miles, multi_shift } = day;
 
   const svgH = HEADER_H + ROW_H * 4 + REMARKS_H + 2;
 
@@ -448,6 +448,31 @@ export default function LogSheet({ day }) {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* Multi-shift info banner */}
+      {multi_shift && (
+        <div style={{
+          marginTop: "var(--s3)",
+          padding: "var(--s3) var(--s4)",
+          background: "rgba(96,165,250,0.07)",
+          border: "1px solid rgba(96,165,250,0.25)",
+          borderRadius: 4,
+          fontSize: "var(--text-xs)",
+          color: "#60A5FA",
+          lineHeight: 1.6,
+          display: "flex",
+          gap: "var(--s3)",
+          alignItems: "flex-start",
+        }}>
+          <span style={{ fontSize: 14, flexShrink: 0 }}>ℹ</span>
+          <span>
+            <strong>Daily total may exceed 11 hr — this is not a violation.</strong>{" "}
+            This calendar day spans two separate HOS shifts, each individually capped at
+            the 11-hour driving limit. The totals below reflect the full calendar day.
+            See the <em>HOS Compliance</em> panel in the sidebar for per-shift details.
+          </span>
         </div>
       )}
 

@@ -20,7 +20,7 @@ from .serializers import PlanTripRequestSerializer
 from .services.geocode import geocode
 from .services.routing import get_route
 from .services.hos_engine import simulate
-from .services.log_builder import build_logs
+from .services.log_builder import build_logs, build_shift_summaries, _mark_multi_shift_days
 
 
 def _haversine_distance(coord1, coord2):
@@ -277,6 +277,10 @@ class PlanTripView(APIView):
             # 5. Build daily logs
             logs = build_logs(segments)
 
+            # 5b. Build per-shift compliance summaries and tag multi-shift days
+            shift_summaries = build_shift_summaries(segments)
+            _mark_multi_shift_days(logs, shift_summaries)
+
             # 6. Build stop markers (include fuel/rest from simulation)
             stops = _build_stops(
                 [geo_current, geo_pickup, geo_dropoff],
@@ -302,6 +306,7 @@ class PlanTripView(APIView):
                     "instructions": route_instructions,
                 },
                 "logs": logs,
+                "shift_summaries": shift_summaries,
             }
             return Response(response_data, status=status.HTTP_200_OK)
 

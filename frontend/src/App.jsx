@@ -8,7 +8,7 @@ import { planTrip } from "./api/planTrip";
 import TripForm from "./components/TripForm";
 import RouteMap from "./components/RouteMap";
 import LogSheetList from "./components/LogSheetList";
-import { Truck, Route, FileText, AlertCircle } from "lucide-react";
+import { Truck, Route, FileText, AlertCircle, CheckCircle, XCircle } from "lucide-react";
 
 function EmptyState() {
   return (
@@ -124,6 +124,89 @@ function RouteInstructions({ route }) {
   );
 }
 
+function ShiftComplianceSummary({ shiftSummaries }) {
+  if (!shiftSummaries || shiftSummaries.length === 0) return null;
+  const anyViolation = shiftSummaries.some((s) => !s.compliant);
+  return (
+    <div className="trip-summary" style={{ marginTop: "var(--s4)" }}>
+      <div style={{
+        fontSize: "var(--text-xs)",
+        fontWeight: 600,
+        color: "var(--text-secondary)",
+        letterSpacing: "0.08em",
+        textTransform: "uppercase",
+        marginBottom: "var(--s3)",
+        display: "flex",
+        alignItems: "center",
+        gap: "var(--s2)",
+      }}>
+        HOS Compliance
+        {anyViolation
+          ? <XCircle size={12} color="var(--error, #F87171)" />
+          : <CheckCircle size={12} color="var(--status-driving)" />}
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: "var(--s2)" }}>
+        {shiftSummaries.map((s) => (
+          <div key={s.shift} style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "var(--s3)",
+            padding: "var(--s2) var(--s3)",
+            background: "var(--surface-2)",
+            borderLeft: `2px solid ${s.compliant ? "var(--status-driving)" : "var(--error, #F87171)"}`,
+            fontSize: "var(--text-xs)",
+          }}>
+            <span style={{ fontWeight: 700, color: "var(--text-secondary)", minWidth: 48 }}>
+              Shift {s.shift}
+            </span>
+            <span style={{ color: s.compliant ? "var(--status-driving)" : "var(--error, #F87171)", fontWeight: 600 }}>
+              {s.driving_hours.toFixed(2)} hr driving
+            </span>
+            <span style={{
+              marginLeft: "auto",
+              fontSize: "9px",
+              fontWeight: 700,
+              letterSpacing: "0.06em",
+              color: s.compliant ? "var(--status-driving)" : "var(--error, #F87171)",
+            }}>
+              {s.compliant ? "✓ OK" : "✗ OVER"}
+            </span>
+          </div>
+        ))}
+      </div>
+      {anyViolation && (
+        <div style={{
+          marginTop: "var(--s3)",
+          padding: "var(--s3)",
+          background: "rgba(248,113,113,0.08)",
+          border: "1px solid rgba(248,113,113,0.25)",
+          borderRadius: 4,
+          fontSize: "var(--text-xs)",
+          color: "var(--error, #F87171)",
+          lineHeight: 1.5,
+        }}>
+          ⚠ One or more shifts exceed the 11-hour driving limit (FMCSA §395.3).
+        </div>
+      )}
+      {!anyViolation && (
+        <div style={{
+          marginTop: "var(--s3)",
+          padding: "var(--s3)",
+          background: "rgba(52,211,153,0.06)",
+          border: "1px solid rgba(52,211,153,0.2)",
+          borderRadius: 4,
+          fontSize: "var(--text-xs)",
+          color: "var(--status-driving)",
+          lineHeight: 1.5,
+        }}>
+          ✓ All shifts comply with FMCSA §395.3. Per-day totals may exceed 11 hr
+          when a calendar day spans two separate valid shifts.
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -168,6 +251,7 @@ export default function App() {
           )}
 
           {hasResult && <RouteInstructions route={result.route} />}
+          {hasResult && <ShiftComplianceSummary shiftSummaries={result.shift_summaries} />}
 
           {/* Status Legend */}
           {(hasResult || loading) && (
@@ -194,7 +278,11 @@ export default function App() {
           {!loading && !result && !error && <EmptyState />}
 
           {(loading || hasResult) && (
-            <LogSheetList loading={loading} logs={result?.logs} />
+            <LogSheetList
+              loading={loading}
+              logs={result?.logs}
+              shiftSummaries={result?.shift_summaries}
+            />
           )}
         </main>
       </div>
