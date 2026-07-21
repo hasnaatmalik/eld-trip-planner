@@ -10,7 +10,9 @@ Rules enforced:
 - 10 consecutive hours off-duty / sleeper-berth between shifts (resets 11/14 clocks)
 - Split sleeper berth §395.1(g): 7 hr sleeper_berth + 3 hr off_duty pair satisfies
   the 10-hr requirement; neither period counts against the 14-hr window when paired.
-  Used when the 14-hr window expires but the driver still has 11-hr drive time left.
+  Triggered reactively (14-hr window expires, drive hours remain) and proactively
+  (alternating with consolidated rests each time the 11-hr drive limit is reached,
+  mimicking real-world dispatcher scheduling to spread sleeper time efficiently).
 - 70-hour/8-day rolling cycle (current_cycle_used as starting balance)
 - 34-hour restart injected automatically if 70-hr limit would be exceeded
 - Fuel stop every 1,000 miles (30 min, on_duty status)
@@ -56,6 +58,7 @@ class SimState:
     cycle_used: float = 0.0               # total on-duty hours this 8-day cycle
     miles_since_fuel: float = 0.0         # miles since last fuel stop
     total_miles_driven: float = 0.0       # accumulated miles since start of trip
+    rest_count: int = 0                  # incremented on every rest; drives split alternation
     segments: list = field(default_factory=list)
 
     def shift_elapsed(self) -> float:
@@ -203,10 +206,13 @@ def _do_driving(state: SimState, distance_miles: float, duration_hours: float,
 
     Rest selection logic:
     - 34-hr restart: when the 70-hr cycle is exhausted.
-    - Split sleeper §395.1(g): when the 14-hr window runs out BUT the driver
-      still has 11-hr driving hours remaining — splitting preserves those hours.
-    - Consolidated 10-hr rest: all other cases (11-hr drive limit hit, or
-      14-hr window ran out with no drive hours left to save).
+    - Split sleeper §395.1(g) — reactive: when the 14-hr window runs out
+      but the driver still has 11-hr driving hours remaining.
+    - Split sleeper §395.1(g) — proactive: alternates with consolidated rest
+      each time the 11-hr driving limit is hit (state.rest_count % 2 == 0
+      → split; odd → consolidated), mimicking real-world dispatcher use.
+    - Consolidated 10-hr rest: 11-hr limit hit on odd rest_count, or 14-hr
+      window ran out with no drive hours left to save.
     - 30-min break (off_duty): after 8 cumulative driving hours.
     """
     remaining_miles = distance_miles
@@ -251,14 +257,23 @@ def _do_driving(state: SimState, distance_miles: float, duration_hours: float,
         if chunk_hours <= 1e-6:
             # All limits exhausted — determine which rest is needed
             if can_drive_cycle <= 1e-6:
-                # 70-hr cycle exhausted → 34-hr restart (sleeper_berth)
+                # 70-hr cycle exhausted → 34-hr restart (sleeper_berth); no alternation
                 _take_34hr_restart(state, location=start_location)
             elif can_drive_window <= 1e-6 and can_drive_shift > 1e-6:
-                # 14-hr window out, but 11-hr drive time remains → split sleeper
+                # 14-hr window out, but 11-hr drive time remains → reactive split
                 _take_split_sleeper_berth(state, location=start_location)
-            elif can_drive_shift <= 1e-6 or can_drive_window <= 1e-6:
-                # 11-hr limit hit (or 14-hr with no drive hours left) → full rest
+                state.rest_count += 1
+            elif can_drive_shift <= 1e-6:
+                # 11-hr limit hit — proactive alternation (split on even rest_count)
+                if state.rest_count % 2 == 0:
+                    _take_split_sleeper_berth(state, location=start_location)
+                else:
+                    _take_rest(state, location=start_location)
+                state.rest_count += 1
+            elif can_drive_window <= 1e-6:
+                # 14-hr window out with no drive hours left to save → full rest
                 _take_rest(state, location=start_location)
+                state.rest_count += 1
             else:
                 _take_break(state, location=start_location)
             _begin_shift(state)
@@ -289,12 +304,22 @@ def _do_driving(state: SimState, distance_miles: float, duration_hours: float,
         # ── Exhausted shift or window — take rest ─────────────────────────────
         if remaining_hours > 1e-6:
             if state.window_remaining() <= 1e-6 and state.driving_remaining() > 1e-6:
-                # 14-hr window out, drive hours remain → split sleeper
+                # 14-hr window out, drive hours remain → reactive split sleeper
                 _take_split_sleeper_berth(state, location=end_location)
+                state.rest_count += 1
                 _begin_shift(state)
-            elif state.driving_remaining() <= 1e-6 or state.window_remaining() <= 1e-6:
-                # 11-hr exhausted (or 14-hr with no drive hours saved) → full rest
+            elif state.driving_remaining() <= 1e-6:
+                # 11-hr limit hit — proactive alternation (split on even rest_count)
+                if state.rest_count % 2 == 0:
+                    _take_split_sleeper_berth(state, location=end_location)
+                else:
+                    _take_rest(state, location=end_location)
+                state.rest_count += 1
+                _begin_shift(state)
+            elif state.window_remaining() <= 1e-6:
+                # 14-hr window out with no drive hours saved → full rest
                 _take_rest(state, location=end_location)
+                state.rest_count += 1
                 _begin_shift(state)
 
 
