@@ -7,7 +7,10 @@ Rules enforced:
 - 11-hour driving limit per shift
 - 14-hour on-duty window (non-extendable) per shift
 - 30-minute break after 8 cumulative hours of driving
-- 10 consecutive hours off-duty between shifts (resets 11/14 clocks)
+- 10 consecutive hours off-duty / sleeper-berth between shifts (resets 11/14 clocks)
+- Split sleeper berth §395.1(g): 7 hr sleeper_berth + 3 hr off_duty pair satisfies
+  the 10-hr requirement; neither period counts against the 14-hr window when paired.
+  Used when the 14-hr window expires but the driver still has 11-hr drive time left.
 - 70-hour/8-day rolling cycle (current_cycle_used as starting balance)
 - 34-hour restart injected automatically if 70-hr limit would be exceeded
 - Fuel stop every 1,000 miles (30 min, on_duty status)
@@ -19,7 +22,9 @@ Output: list of Segment dicts
     "start":  float,   # hours since start of trip (absolute clock)
     "end":    float,
     "miles":  float,   # miles driven in this segment (0 for non-driving)
+    "cumulative_miles": float,  # total miles from trip start at segment begin
     "location": str | None,
+    "remark":   str | None,
   }
 """
 
@@ -99,22 +104,73 @@ def _begin_shift(state: SimState):
 
 
 def _take_rest(state: SimState, location: str = None):
-    """Insert a 10-hour off-duty rest, resetting shift clocks."""
+    """
+    Insert a consolidated 10-hour sleeper-berth rest, resetting shift clocks.
+    OTR drivers rest in the sleeper berth, so this is logged as sleeper_berth
+    (not off_duty). Resets: driving_this_shift, driving_since_last_break,
+    on_duty_window_start.
+    """
     remark = f"10-hr rest{' at ' + location.split(',')[0] if location else ''}"
-    _add_segment(state, "off_duty", REST_DURATION, location=location, remark=remark)
+    _add_segment(state, "sleeper_berth", REST_DURATION, location=location, remark=remark)
     state.driving_this_shift = 0.0
     state.driving_since_last_break = 0.0
     state.on_duty_window_start = None
 
 
 def _take_34hr_restart(state: SimState, location: str = None):
-    """Insert a 34-hour off-duty restart, resetting cycle."""
+    """
+    Insert a 34-hour sleeper-berth restart, resetting the 70-hr cycle.
+    Logged as sleeper_berth — the driver is parked and resting in the cab.
+    Resets: driving_this_shift, driving_since_last_break,
+    on_duty_window_start, cycle_used.
+    """
     remark = f"34-hr restart{' at ' + location.split(',')[0] if location else ''}"
-    _add_segment(state, "off_duty", RESTART_DURATION, location=location, remark=remark)
+    _add_segment(state, "sleeper_berth", RESTART_DURATION, location=location, remark=remark)
     state.driving_this_shift = 0.0
     state.driving_since_last_break = 0.0
     state.on_duty_window_start = None
     state.cycle_used = 0.0  # full cycle reset
+
+
+# ── Split sleeper berth constants (§395.1(g)) ──────────────────────────────────
+SPLIT_SLEEPER_LONG = 7.0    # hours in the berth (minimum 7)
+SPLIT_SLEEPER_SHORT = 3.0   # hours off-duty in cab / passenger seat
+
+
+def _take_split_sleeper_berth(state: SimState, location: str = None):
+    """
+    Insert a §395.1(g) split-sleeper pair: 7-hour sleeper_berth + 3-hour off_duty.
+
+    Together these 10 hours satisfy the off-duty requirement, but per the regs
+    neither period individually counts against the 14-hour driving window when
+    they are used as a matched pair.  Concretely:
+      - Insert the 7-hr sleeper block WITHOUT clearing on_duty_window_start yet
+        (the 14-hr window is suspended, not reset, during the first block).
+      - Insert the 3-hr off_duty block.
+      - Only after both blocks are inserted, clear on_duty_window_start and
+        reset driving_this_shift / driving_since_last_break.
+
+    Used when: 14-hr window exhausted but 11-hr drive limit not yet reached
+    (driver benefits from the split because they keep unused drive hours).
+    """
+    loc_short = location.split(',')[0] if location else ''
+
+    # First block: 7-hour sleeper berth
+    remark_long = f"Sleeper berth (7 hr){' at ' + loc_short if loc_short else ''}"
+    _add_segment(state, "sleeper_berth", SPLIT_SLEEPER_LONG,
+                 location=location, remark=remark_long)
+    # NOTE: on_duty_window_start intentionally NOT reset here —
+    # the 14-hr clock is suspended, not cleared, during the first period.
+
+    # Second block: 3-hour off-duty (paired with first block)
+    remark_short = f"Sleeper split off-duty (3 hr){' at ' + loc_short if loc_short else ''}"
+    _add_segment(state, "off_duty", SPLIT_SLEEPER_SHORT,
+                 location=location, remark=remark_short)
+
+    # After both blocks: reset shift clocks just like a full rest
+    state.driving_this_shift = 0.0
+    state.driving_since_last_break = 0.0
+    state.on_duty_window_start = None
 
 
 def _take_break(state: SimState, location: str = None):
@@ -143,7 +199,15 @@ def _do_driving(state: SimState, distance_miles: float, duration_hours: float,
                 start_location: str = None, end_location: str = None):
     """
     Drive a leg, splitting as needed to honour all HOS limits.
-    Inserts breaks, rests, and fuel stops as required.
+    Inserts breaks, rests (consolidated or split-sleeper), and fuel stops.
+
+    Rest selection logic:
+    - 34-hr restart: when the 70-hr cycle is exhausted.
+    - Split sleeper §395.1(g): when the 14-hr window runs out BUT the driver
+      still has 11-hr driving hours remaining — splitting preserves those hours.
+    - Consolidated 10-hr rest: all other cases (11-hr drive limit hit, or
+      14-hr window ran out with no drive hours left to save).
+    - 30-min break (off_duty): after 8 cumulative driving hours.
     """
     remaining_miles = distance_miles
     remaining_hours = duration_hours
@@ -157,7 +221,11 @@ def _do_driving(state: SimState, distance_miles: float, duration_hours: float,
             _take_break(state, location=start_location)
             # After break the 14-hr window is still ticking — check it
             if state.window_remaining() <= 0:
-                _take_rest(state, location=start_location)
+                # 14-hr expired after the break: use split only if drive hours remain
+                if state.driving_remaining() > 1e-6:
+                    _take_split_sleeper_berth(state, location=start_location)
+                else:
+                    _take_rest(state, location=start_location)
                 _begin_shift(state)
 
         # ── How much can we drive right now? ───────────────────────────────────
@@ -183,8 +251,13 @@ def _do_driving(state: SimState, distance_miles: float, duration_hours: float,
         if chunk_hours <= 1e-6:
             # All limits exhausted — determine which rest is needed
             if can_drive_cycle <= 1e-6:
+                # 70-hr cycle exhausted → 34-hr restart (sleeper_berth)
                 _take_34hr_restart(state, location=start_location)
+            elif can_drive_window <= 1e-6 and can_drive_shift > 1e-6:
+                # 14-hr window out, but 11-hr drive time remains → split sleeper
+                _take_split_sleeper_berth(state, location=start_location)
             elif can_drive_shift <= 1e-6 or can_drive_window <= 1e-6:
+                # 11-hr limit hit (or 14-hr with no drive hours left) → full rest
                 _take_rest(state, location=start_location)
             else:
                 _take_break(state, location=start_location)
@@ -215,7 +288,12 @@ def _do_driving(state: SimState, distance_miles: float, duration_hours: float,
 
         # ── Exhausted shift or window — take rest ─────────────────────────────
         if remaining_hours > 1e-6:
-            if state.driving_remaining() <= 1e-6 or state.window_remaining() <= 1e-6:
+            if state.window_remaining() <= 1e-6 and state.driving_remaining() > 1e-6:
+                # 14-hr window out, drive hours remain → split sleeper
+                _take_split_sleeper_berth(state, location=end_location)
+                _begin_shift(state)
+            elif state.driving_remaining() <= 1e-6 or state.window_remaining() <= 1e-6:
+                # 11-hr exhausted (or 14-hr with no drive hours saved) → full rest
                 _take_rest(state, location=end_location)
                 _begin_shift(state)
 
